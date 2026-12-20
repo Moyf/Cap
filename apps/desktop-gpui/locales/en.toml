@@ -3756,6 +3756,9 @@ wipe_down = { text = "Wipe down", context = "Transition type: an edge sweeping d
 zoom = { text = "Zoom", context = "Transition type: the picture zooms through the cut into the next clip." }
 
 [editor.window.timeline_menu]
+range_snapping = "Range snapping"
+snap_on = "On"
+snap_off = "Off"
 clear_range = "Clear in and out"
 delete_range = "Delete range"
 delete_selected = "Delete selected"

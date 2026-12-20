@@ -3754,6 +3754,9 @@ wipe_down = "Volet vers le bas"
 zoom = "Zoom"
 
 [editor.window.timeline_menu]
+range_snapping = "Magnétisme de plage"
+snap_on = "Activé"
+snap_off = "Désactivé"
 clear_range = "Effacer l’entrée et la sortie"
 delete_range = "Supprimer la plage"
 delete_selected = "Supprimer la sélection"

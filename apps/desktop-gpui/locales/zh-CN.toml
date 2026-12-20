@@ -3754,6 +3754,9 @@ wipe_down = "向下擦除"
 zoom = "缩放"
 
 [editor.window.timeline_menu]
+range_snapping = "范围吸附"
+snap_on = "开"
+snap_off = "关"
 clear_range = "清除入点和出点"
 delete_range = "删除范围"
 delete_selected = "删除所选"

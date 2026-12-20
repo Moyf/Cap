@@ -3754,6 +3754,9 @@ wipe_down = "नीचे वाइप"
 zoom = "ज़ूम"
 
 [editor.window.timeline_menu]
+range_snapping = "रेंज स्नैपिंग"
+snap_on = "चालू"
+snap_off = "बंद"
 clear_range = "इन और आउट हटाएँ"
 delete_range = "रेंज हटाएँ"
 delete_selected = "चुना हुआ हटाएँ"
