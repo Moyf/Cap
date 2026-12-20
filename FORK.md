@@ -59,3 +59,21 @@ git merge main
 
 同步后检查功能是否已被上游采纳，验证导出行为并更新记录。
 如需提 PR，从独立功能分支向 CapSoftware/Cap 的 `main` 发起。
+
+## Windows x64 个人版打包
+
+在 `moy` 完成提交后，用一条命令同步个人分支并触发 [Moy Windows x64](https://github.com/Moyf/Cap/actions)：
+
+```sh
+git push --atomic origin refs/heads/moy:refs/heads/moy refs/heads/moy:refs/heads/build/moy-windows
+```
+
+只有专用分支 `build/moy-windows` 前进或首次创建时才触发。普通推送到 `moy` 不打包。
+若不能快进，先检查分叉，勿强推。同一提交可在对应运行页选择 Re-run all jobs，
+或执行 `gh run rerun <运行编号> -R Moyf/Cap`。工作流保留 `workflow_dispatch`，
+默认分支 `main` 没有此文件时使用上面的推送入口。
+
+成功后从运行页下载 `Cap-Windows-x64-unsigned-<提交 SHA>`，解压后核对
+`SOURCE.txt` 中的来源提交，用 PowerShell 的 `Get-FileHash *.exe -Algorithm SHA256`
+与 `SHA256SUMS.txt` 比对。产物为未签名的 NSIS Release 安装包，可能触发 Windows 安全提示。
+安装沿用 Cap 的应用标识，可能覆盖已有版本。流程不签名、不发布、不部署，也不注入私有日历凭据。
