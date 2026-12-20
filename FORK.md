@@ -11,7 +11,9 @@
 
 - 功能分支为 `feat/reveal-export`，功能提交为 `69d21020f`。
 - 合入 `moy` 的提交为 `dd2dca48f`。
-- 尚未提交 PR。上游 `e288c0029` 尚未采纳此功能。
+- 上游 PR 为 [CapSoftware/Cap#6083](https://github.com/CapSoftware/Cap/pull/6083)。
+- 修复提交 `868dfac21` 通过 `12bdff5b3` 合入 `moy`。文件不可用时，定位错误随界面语言更新。
+  文件恢复后重试成功，只清除定位错误，保留剪贴板等其他错误。
 
 ## Ctrl 拖动复制缩放片段
 
