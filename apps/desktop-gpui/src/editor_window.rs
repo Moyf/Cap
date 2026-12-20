@@ -1923,6 +1923,11 @@ const PROJECT_SAVE_DEBOUNCE: Duration = Duration::from_millis(250);
 /// Which edge -- or the whole box -- a live drag is moving.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DragKind {
+    CopyZoom {
+        start: f64,
+        end: f64,
+        preview: Option<(f64, f64)>,
+    },
     /// `SegmentContent`'s drag: the whole segment slides between its
     /// neighbours (`TL/MaskTrack.tsx:445-479`).
     Move {
@@ -2786,6 +2791,7 @@ impl EditorWindow {
                     cx.notify();
                 }
                 let minimap_canceled = this.minimap_drag.take().is_some();
+                this.cancel_zoom_copy(cx);
                 this.cancel_clip_body(cx);
                 let lane_reorder_canceled = this.lane_reorder.is_some();
                 if lane_reorder_canceled {
@@ -5226,7 +5232,10 @@ impl EditorWindow {
             return;
         }
 
-        if event.keystroke.key == "escape" && !event.is_held && self.cancel_clip_body(cx) {
+        if event.keystroke.key == "escape"
+            && !event.is_held
+            && (self.cancel_zoom_copy(cx) || self.cancel_clip_body(cx))
+        {
             cx.stop_propagation();
             return;
         }
@@ -6582,6 +6591,13 @@ impl EditorWindow {
                     }),
                 })
             }
+            (TrackKind::Zoom, Hit::Body { .. }) if cfg!(windows) && event.modifiers.control => {
+                Some(DragKind::CopyZoom {
+                    start,
+                    end,
+                    preview: None,
+                })
+            }
             (_, Hit::Body { .. }) => Some(DragKind::Move {
                 start,
                 end,
@@ -6621,8 +6637,11 @@ impl EditorWindow {
 
         // `projectHistory.pause()` for the whole drag: sixty intermediate
         // states become one undo entry.
-        self.history.pause();
-        self.arm_drag_snap(kind, Some(index));
+        let copying = matches!(drag_kind, DragKind::CopyZoom { .. });
+        if !copying {
+            self.history.pause();
+        }
+        self.arm_drag_snap(kind, (!copying).then_some(index));
         tracing::debug!(track = ?kind, lane, index, kind = ?drag_kind, "timeline drag armed");
         self.drag = Some(Drag {
             track: kind,
@@ -6638,7 +6657,7 @@ impl EditorWindow {
             shift: modifiers.0,
             multi: modifiers.1,
             press_time,
-            paused: true,
+            paused: !copying,
         });
         cx.notify();
     }
@@ -6907,6 +6926,7 @@ impl EditorWindow {
     /// Left live, either would apply its next move by a segment index or lane
     /// from before the undo.
     fn end_timeline_gesture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_zoom_copy(cx);
         self.cancel_pending_clip_drop(cx);
         if self.drag.is_some_and(|drag| drag.moved) {
             self.drag_mouse_up(window, cx);
@@ -6923,6 +6943,20 @@ impl EditorWindow {
             }
         }
         self.cancel_lane_reorder(cx);
+    }
+
+    fn cancel_zoom_copy(&mut self, cx: &mut Context<Self>) -> bool {
+        if !matches!(
+            self.drag.map(|drag| drag.kind),
+            Some(DragKind::CopyZoom { .. })
+        ) {
+            return false;
+        }
+        self.drag = None;
+        self.drag_snap_targets = snap::SnapTargets::default();
+        self.drag_snap_time = None;
+        cx.notify();
+        true
     }
 
     fn cancel_lane_reorder(&mut self, cx: &mut Context<Self>) {
@@ -7140,6 +7174,46 @@ impl EditorWindow {
 
         match drag.kind {
             DragKind::ClipBody(_) => {}
+            DragKind::CopyZoom { start, end, .. } => {
+                let duration = end - start;
+                let total = self.total_duration();
+                let raw = (start + (x - drag.down_x) as f64 * secs_per_pixel)
+                    .clamp(0., (total - duration).max(0.));
+                let snap = if snap_disabled {
+                    None
+                } else {
+                    self.drag_snap_targets.move_adjustment(
+                        raw,
+                        raw + duration,
+                        DRAG_SNAP_PX * secs_per_pixel,
+                    )
+                };
+                let valid = |left: f64| {
+                    let right = left + duration;
+                    (left >= 0.
+                        && right <= total
+                        && right > left
+                        && self
+                            .timeline
+                            .segments(TrackKind::Zoom)
+                            .iter()
+                            .all(|segment| right <= segment.start || left >= segment.end))
+                    .then_some((left, right))
+                };
+                let snapped = snap
+                    .and_then(|(shift, target)| valid(raw + shift).map(|range| (range, target)));
+                let preview = snapped.map(|(range, _)| range).or_else(|| valid(raw));
+                self.drag_snap_time = snapped.map(|(_, target)| target);
+                self.drag = Some(Drag {
+                    kind: DragKind::CopyZoom {
+                        start,
+                        end,
+                        preview,
+                    },
+                    ..drag
+                });
+                cx.notify();
+            }
             DragKind::Move { start, end, bounds } => {
                 let raw = bounds.clamp(delta);
                 let mut shift = raw;
@@ -8630,6 +8704,21 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(
+            self.drag.map(|drag| drag.kind),
+            Some(DragKind::CopyZoom { .. })
+        ) {
+            let bounds = self.timeline_scroll.bounds();
+            if event.position.x < px(0.)
+                || event.position.x > window.viewport_size().width
+                || event.position.y < bounds.top()
+                || event.position.y > bounds.bottom()
+            {
+                self.cancel_zoom_copy(cx);
+                return;
+            }
+            self.drag_mouse_move(event.position.x.into(), event.modifiers.shift, window, cx);
+        }
         if !self.clip_drag_outside(event.position, window, cx) {
             self.move_clip_body(f32::from(event.position.x), window, cx);
         }
@@ -8650,6 +8739,33 @@ impl EditorWindow {
             && drag.moved
         {
             self.finish_clip_body(drag, body, window, cx);
+            return;
+        }
+        if let DragKind::CopyZoom { preview, .. } = drag.kind
+            && drag.moved
+        {
+            if let Some((start, end)) = preview {
+                let mut index = 0;
+                if self.edit(
+                    |timeline| {
+                        let segments = &mut timeline.zoom_segments;
+                        let Some(mut copy) = segments.get(drag.index).cloned() else {
+                            return false;
+                        };
+                        copy.start = start;
+                        copy.end = end;
+                        index = segments.partition_point(|segment| segment.start < start);
+                        segments.insert(index, copy);
+                        true
+                    },
+                    window,
+                    cx,
+                ) {
+                    self.set_selection(Some(Selection::single(TrackKind::Zoom, index)), cx);
+                    self.note_edit("duplicate", Some(TrackKind::Zoom));
+                }
+            }
+            cx.notify();
             return;
         }
         let transition_drag = matches!(drag.kind, DragKind::TransitionDuration { .. });
@@ -14855,6 +14971,10 @@ impl EditorWindow {
                 || matches!(self.scrub, Some(Scrub::Range { .. })),
             hovered: self.hovered_segment,
             dragging: self.drag.is_some(),
+            zoom_copy: self.drag.and_then(|drag| match drag.kind {
+                DragKind::CopyZoom { preview, .. } => preview,
+                _ => None,
+            }),
             voiceover: self.voiceover_range(),
             audio_picker_lane: match self.audio_picker {
                 Some(crate::editor_audio::AudioPicker::Add { lane }) => Some(lane),
@@ -15747,7 +15867,7 @@ impl Render for EditorWindow {
         let timeline_drag_cursor = self
             .drag
             .map(|drag| match drag.kind {
-                DragKind::Move { .. } => gpui::CursorStyle::ClosedHand,
+                DragKind::CopyZoom { .. } | DragKind::Move { .. } => gpui::CursorStyle::ClosedHand,
                 DragKind::ClipBody(body) => body.cursor(),
                 DragKind::TrimStart { .. }
                 | DragKind::TrimEnd { .. }
@@ -15849,6 +15969,7 @@ impl Render for EditorWindow {
                                         // drag at its last state.
                                         this.marker_drag_up(window, cx);
                                         this.window_mouse_up(cx);
+                                        this.cancel_zoom_copy(cx);
                                         this.cancel_clip_body(cx);
                                         this.drag_mouse_up(window, cx);
                                         this.cancel_lane_reorder(cx);
@@ -19149,6 +19270,113 @@ mod tests {
                     secs_per_pixel,
                 )
             })
+        }
+
+        #[cfg(windows)]
+        #[gpui::test]
+        fn ctrl_drag_zoom_commits_one_independent_copy(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = split_clip(cx);
+            let (x, scale) = x_of(&editor, cx, 2.);
+            editor.update_in(cx, |editor, window, cx| {
+                editor.edit(
+                    |timeline| {
+                        edits::insert_zoom_segment(timeline, 1., 3., 2.5);
+                        edits::insert_zoom_segment(timeline, 4., 5., 1.5);
+                        timeline.zoom_segments[0].instant_in = true;
+                        timeline.zoom_segments[0].glide_speed = 0.75;
+                        true
+                    },
+                    window,
+                    cx,
+                );
+                let original = editor
+                    .project
+                    .timeline
+                    .as_ref()
+                    .unwrap()
+                    .zoom_segments
+                    .clone();
+                let entries = editor.history.entry_count();
+                let mut event = MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(x), px(100.)),
+                    click_count: 1,
+                    ..Default::default()
+                };
+                event.modifiers.control = true;
+                let press = |editor: &mut EditorWindow,
+                             window: &mut Window,
+                             cx: &mut Context<EditorWindow>| {
+                    editor.track_mouse_down(TrackKind::Zoom, 0, &event, window, cx);
+                    assert!(matches!(
+                        editor.drag.unwrap().kind,
+                        DragKind::CopyZoom { .. }
+                    ));
+                };
+                press(editor, window, cx);
+                editor.drag_mouse_up(window, cx);
+                press(editor, window, cx);
+                editor.drag_mouse_move(x + (3. / scale) as f32, false, window, cx);
+                editor.drag_mouse_up(window, cx);
+                press(editor, window, cx);
+                let target = x + (4. / scale) as f32 + 1.;
+                editor.drag_mouse_move(target, false, window, cx);
+                assert_eq!(editor.drag_snap_time, Some(5.));
+                assert!(editor.cancel_zoom_copy(cx));
+                editor.drag_mouse_up(window, cx);
+                assert_eq!(editor.history.entry_count(), entries);
+                assert_eq!(
+                    editor.project.timeline.as_ref().unwrap().zoom_segments,
+                    original
+                );
+                press(editor, window, cx);
+                editor.drag_mouse_move(x + (12. / scale) as f32, true, window, cx);
+                assert!(matches!(
+                    editor.drag.unwrap().kind,
+                    DragKind::CopyZoom {
+                        preview: Some((8., 10.)),
+                        ..
+                    }
+                ));
+                editor.drag_mouse_move(target, false, window, cx);
+                editor.drag_mouse_up(window, cx);
+                let mut expected = original.clone();
+                let mut copy = original[0].clone();
+                copy.start = 5.;
+                copy.end = 7.;
+                expected.push(copy);
+                assert_eq!(
+                    editor.project.timeline.as_ref().unwrap().zoom_segments,
+                    expected
+                );
+                assert_eq!(
+                    editor.selection,
+                    Some(Selection::single(TrackKind::Zoom, 2))
+                );
+                assert_eq!(editor.history.entry_count(), entries + 1);
+                editor.undo(window, cx);
+                assert_eq!(
+                    editor.project.timeline.as_ref().unwrap().zoom_segments,
+                    original
+                );
+                editor.redo(window, cx);
+                assert_eq!(
+                    editor.project.timeline.as_ref().unwrap().zoom_segments,
+                    expected
+                );
+                event.modifiers.control = false;
+                editor.track_mouse_down(TrackKind::Zoom, 0, &event, window, cx);
+                assert!(matches!(editor.drag.unwrap().kind, DragKind::Move { .. }));
+                editor.drag_mouse_up(window, cx);
+                event.modifiers.control = true;
+                event.position.x = px(x - (1. / scale) as f32 + 1.);
+                editor.track_mouse_down(TrackKind::Zoom, 0, &event, window, cx);
+                assert!(matches!(
+                    editor.drag.unwrap().kind,
+                    DragKind::TrimStart { .. }
+                ));
+                editor.drag_mouse_up(window, cx);
+            });
         }
 
         fn clip_row_y(cx: &mut gpui::VisualTestContext) -> Pixels {
