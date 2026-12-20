@@ -2229,6 +2229,7 @@ pub struct SegmentUi<'a> {
     /// `trackState.draggingSegment` (`TL/ZoomTrack.tsx:785`) plus
     /// `creatingSegmentViaDrag` (`:106`): either one hides the create ghost.
     pub dragging: bool,
+    pub zoom_copy: Option<(f64, f64)>,
     /// `editorState.timeline.audioPicker` -- the empty audio lane whose
     /// library panel is open (`TL/AudioTrack.tsx:405`).
     pub audio_picker_lane: Option<u32>,
@@ -2877,6 +2878,19 @@ fn render_track_content(
                         .bg(red),
                 ),
         );
+    }
+
+    if row.kind == TrackKind::Zoom
+        && let Some(range) = ui.zoom_copy
+    {
+        content = content.child(render_gap_ghost(
+            theme,
+            TrackKind::Zoom,
+            range,
+            view,
+            secs_per_pixel,
+            height,
+        ));
     }
 
     // The zoom track's create-by-click ghost (`TL/ZoomTrack.tsx:104-166,
