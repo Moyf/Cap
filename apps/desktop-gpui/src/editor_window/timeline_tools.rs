@@ -908,7 +908,7 @@ impl EditorWindow {
                     "timeline-menu-split",
                     "icons/scissors.svg",
                     tr::editor::window::clip_menu::split(),
-                    &["C"],
+                    SPLIT_KEYS,
                     can_split,
                     false,
                 )
