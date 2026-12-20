@@ -80,7 +80,6 @@ jobs:
       - name: Verify installer and record provenance
         shell: pwsh
         run: |
-        run: |
           $installers = @(Get-ChildItem -Path "$env:CAP_BUNDLE/nsis" -Filter *.exe)
           if ($installers.Count -ne 1) {
             throw "Expected one Windows NSIS installer, found $($installers.Count)."
