@@ -96,6 +96,15 @@ mod voiceover;
 
 pub(crate) use blank_start::blank_canvas_untouched;
 
+const SPLIT_KEYS: &[&str] = &[
+    if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl"
+    },
+    "K",
+];
+
 // ---------------------------------------------------------------------------
 // Window geometry
 // ---------------------------------------------------------------------------
@@ -2148,6 +2157,7 @@ pub struct EditorWindow {
     total: f64,
     transport: Option<TransportHandle>,
     scrub: Option<Scrub>,
+    c_scrubbing: bool,
     stats: Option<Arc<PumpStats>>,
     /// Wall clock and counters at the moment playback started, so a run can be
     /// reported as a rate.
@@ -2779,6 +2789,7 @@ impl EditorWindow {
             if window.is_window_active() {
                 this.wake_blank_start(cx);
             } else {
+                this.c_scrubbing = false;
                 this.blank_start_backgrounded();
                 if let Some(crop) = this.crop.as_mut()
                     && crop.keys.release()
@@ -3020,6 +3031,7 @@ impl EditorWindow {
             total: 0.0,
             transport: None,
             scrub: None,
+            c_scrubbing: false,
             stats: None,
             play_mark: None,
             timeline: TimelineModel::default(),
@@ -5566,17 +5578,16 @@ impl EditorWindow {
                 cx.stop_propagation();
                 self.delete_selection(window, cx);
             }
-            // `S` toggles the scissors (`Player.tsx:246-254`) and `C` performs
-            // the cut (`TL/index.tsx:1007-1013`) -- two different keys, and
-            // two different listeners in the source.
             "s" => {
                 cx.stop_propagation();
                 self.toggle_split_mode(cx);
                 window.refresh();
             }
-            "c" => {
-                cx.stop_propagation();
-                self.split_at_playhead(window, cx);
+            "c" if !keystroke.modifiers.function => {
+                if self.scrub_at_pointer(window.mouse_position(), window, cx) {
+                    self.c_scrubbing = true;
+                    cx.stop_propagation();
+                }
             }
             "escape" => {
                 cx.stop_propagation();
@@ -6056,6 +6067,121 @@ impl EditorWindow {
     }
 
     // -- Timeline seeking ----------------------------------------------------
+
+    fn with_c_scrub(root: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        let editor = cx.entity().downgrade();
+        root.capture_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, _| {
+            if event.keystroke.key.eq_ignore_ascii_case("c") {
+                this.c_scrubbing = false;
+            }
+        }))
+        .on_modifiers_changed(
+            cx.listener(|this, event: &gpui::ModifiersChangedEvent, _, _| {
+                if event.modifiers != gpui::Modifiers::default() {
+                    this.c_scrubbing = false;
+                }
+            }),
+        )
+        .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, window, cx| {
+            if event.button != MouseButton::Left {
+                this.c_scrubbing = false;
+            } else if this.follow_c_scrub(event.position, event.modifiers, window, cx) {
+                window.prevent_default();
+            }
+        }))
+        .child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    let editor = editor.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                        if phase == gpui::DispatchPhase::Capture {
+                            editor
+                                .update(cx, |this, cx| {
+                                    this.follow_c_scrub(
+                                        event.position,
+                                        event.modifiers,
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .ok();
+                        }
+                    });
+                },
+            )
+            .absolute(),
+        )
+    }
+
+    fn follow_c_scrub(
+        &mut self,
+        position: gpui::Point<Pixels>,
+        modifiers: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.c_scrubbing {
+            self.c_scrubbing = modifiers == gpui::Modifiers::default()
+                && self.scrub_at_pointer(position, window, cx);
+            if self.c_scrubbing {
+                cx.stop_propagation();
+            }
+        }
+        self.c_scrubbing
+    }
+
+    fn scrub_at_pointer(
+        &mut self,
+        position: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let width = f32::from(window.viewport_size().width);
+        let x = f32::from(position.x);
+        let rows = self.timeline_scroll.bounds();
+        if rows.size.height <= px(0.)
+            || position.y
+                < rows.top() - px(timeline::TIMELINE_HEADER_HEIGHT + timeline::TIMELINE_HEADER_GAP)
+            || position.y >= rows.bottom()
+            || !(timeline::content_left()
+                ..=timeline::content_left() + timeline::content_width(width))
+                .contains(&x)
+            || self.transport.is_none()
+            || self.preparing_transport_active()
+            || self.blank_start_shown()
+            || self.has_open_menu()
+            || self.crop.is_some()
+            || self.transition_popover.is_some()
+            || self.style_presets.menu_open()
+            || self.key_prompt.is_some()
+            || self.markers.popover_open()
+            || self.shape_tool_menu
+            || self.drag.is_some()
+            || self.scrub.is_some()
+            || self.minimap_drag.is_some()
+            || self.lane_reorder.is_some()
+            || self.markers.drag.is_some()
+            || self.timeline_resize.is_some()
+            || self.zoom_slider_drag
+            || self.canvas_drag.is_some()
+            || self.shape_drag.is_some()
+            || self.mask_drag.is_some()
+            || ui::text_input_has_focus(window, cx)
+        {
+            return false;
+        }
+        let time = self.time_at(x, width);
+        self.view.preview_time = None;
+        self.scene_preview_time = None;
+        if !self.c_scrubbing {
+            self.stop_playback(cx);
+            self.seek_to_time(time, cx);
+        } else {
+            self.scrub_to_time(time, cx);
+        }
+        true
+    }
 
     fn time_at(&self, x: f32, viewport_width: f32) -> f64 {
         timeline::time_from_x(
@@ -12308,7 +12434,7 @@ impl EditorWindow {
                             "icons/scissors.svg",
                             tr::editor::window::clip_menu::split(),
                             ClipMenuTrailing::Gated(
-                                &["C"],
+                                SPLIT_KEYS,
                                 tr::editor::window::clip_menu::split_hint(),
                             ),
                             can_split,
@@ -15774,8 +15900,7 @@ impl Render for EditorWindow {
             .capture_key_down(cx.listener(Self::capture_playback_key))
             .on_key_down(cx.listener(Self::on_key))
             .map(|root| self.with_timeline_actions(root, cx))
-            // Only the cropper needs key-*up*: its nudge loop runs until every
-            // arrow is released (`Cropper.tsx:1025-1051`).
+            .map(|root| Self::with_c_scrub(root, cx))
             .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _window, cx| {
                 this.crop_key_up(event, cx);
             }))
@@ -15817,6 +15942,7 @@ impl Render for EditorWindow {
                             if phase == gpui::DispatchPhase::Capture {
                                 editor
                                     .update(cx, |this, cx| {
+                                        this.c_scrubbing = false;
                                         this.set_player_panel_hovered(false, cx);
                                     })
                                     .ok();
@@ -19054,6 +19180,7 @@ mod tests {
                         .flex_col()
                         .px(px(timeline::content_left() - timeline::TRACK_GUTTER))
                         .track_focus(&editor.focus)
+                        .map(|root| EditorWindow::with_c_scrub(root, cx))
                         .on_key_down(cx.listener(EditorWindow::on_ready_key))
                         .on_mouse_move(cx.listener(|editor, event: &MouseMoveEvent, window, cx| {
                             if event.dragging() {
@@ -19153,6 +19280,93 @@ mod tests {
 
         fn clip_row_y(cx: &mut gpui::VisualTestContext) -> Pixels {
             cx.debug_bounds("timeline-row-Clip-0").unwrap().center().y
+        }
+
+        #[gpui::test]
+        fn c_scrub_follows_without_a_button_and_intercepts_clip_drags(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = split_clip(cx);
+            let y = clip_row_y(cx);
+            let at =
+                |time, cx: &mut gpui::VisualTestContext| point(px(x_of(&editor, cx, time).0), y);
+            let start = at(2., cx);
+            let middle = at(4., cx);
+            let end = at(7., cx);
+            let modifiers = gpui::Modifiers::default();
+            editor.update_in(cx, |editor, window, cx| {
+                editor.focus_root(window, cx);
+                editor.playing = true;
+                editor.view.playing = true;
+            });
+            cx.simulate_mouse_move(start, None, modifiers);
+            let keystroke = gpui::Keystroke::parse("c").unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            editor.read_with(cx, |editor, _| {
+                assert!(!editor.playing && editor.c_scrubbing);
+                assert!((editor.playhead - 2.).abs() < 0.01);
+            });
+            cx.simulate_mouse_move(middle, None, modifiers);
+            editor.read_with(cx, |editor, _| assert!((editor.playhead - 4.).abs() < 0.01));
+            cx.simulate_mouse_down(middle, MouseButton::Left, modifiers);
+            cx.simulate_mouse_move(end, Some(MouseButton::Left), modifiers);
+            cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            cx.simulate_mouse_move(start, None, modifiers);
+            editor.read_with(cx, |editor, _| {
+                assert!(!editor.c_scrubbing && editor.drag.is_none());
+                assert!((editor.playhead - 7.).abs() < 0.01);
+                let segments = &editor.project.timeline.as_ref().unwrap().segments;
+                assert_eq!(segments.len(), 2);
+                assert_eq!(segments[0].end, 4.);
+                assert_eq!(segments[1].start, 4.);
+            });
+        }
+
+        #[gpui::test]
+        fn c_scrub_cancels_on_exit_and_blur_without_rearming_on_repeat(
+            cx: &mut gpui::TestAppContext,
+        ) {
+            let (editor, cx) = split_clip(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                window.activate_window();
+                editor.focus_root(window, cx);
+            });
+            let row = clip_row_y(cx);
+            let inside = point(px(x_of(&editor, cx, 3.).0), row);
+            let outside = point(px(1.), row);
+            let key = |is_held| gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("c").unwrap(),
+                is_held,
+                prefer_character_input: false,
+            };
+            cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
+            cx.simulate_keystrokes("c");
+            cx.simulate_mouse_move(inside, None, gpui::Modifiers::default());
+            cx.simulate_keystrokes("ctrl-c alt-c shift-c");
+            editor.read_with(cx, |editor, _| {
+                assert!(!editor.c_scrubbing);
+                assert_eq!(editor.playhead, 0.);
+            });
+            cx.simulate_event(key(false));
+            editor.read_with(cx, |editor, _| assert!(editor.c_scrubbing));
+            cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
+            cx.simulate_mouse_move(inside, None, gpui::Modifiers::default());
+            cx.simulate_event(key(true));
+            editor.read_with(cx, |editor, _| assert!(!editor.c_scrubbing));
+            cx.simulate_event(key(false));
+            editor.read_with(cx, |editor, _| assert!(editor.c_scrubbing));
+            cx.deactivate_window();
+            cx.run_until_parked();
+            editor.read_with(cx, |editor, _| {
+                assert!(!editor.c_scrubbing);
+                assert!((editor.playhead - 3.).abs() < 0.01);
+                assert_eq!(editor.project.timeline.as_ref().unwrap().segments.len(), 2);
+            });
         }
 
         fn drag_to(editor: &Entity<EditorWindow>, cx: &mut gpui::VisualTestContext, x: f32) {
