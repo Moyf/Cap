@@ -1661,6 +1661,12 @@ fn editor_shell_surfaces_match_the_literals_they_replaced() {
             "Move the playhead into a clip",
         ),
         (
+            tr::editor::window::timeline_menu::range_snapping(),
+            "Range snapping",
+        ),
+        (tr::editor::window::timeline_menu::snap_off(), "Off"),
+        (tr::editor::window::timeline_menu::snap_on(), "On"),
+        (
             tr::editor::window::timeline_menu::refused_everything(),
             "That would cut the whole video.",
         ),
