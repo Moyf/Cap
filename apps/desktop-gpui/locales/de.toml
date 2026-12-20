@@ -3756,6 +3756,9 @@ wipe_down = "Wischen nach unten"
 zoom = "Zoom"
 
 [editor.window.timeline_menu]
+range_snapping = "Bereich einrasten"
+snap_on = "An"
+snap_off = "Aus"
 clear_range = "In- und Out-Punkt löschen"
 delete_range = "Bereich löschen"
 delete_selected = "Auswahl löschen"

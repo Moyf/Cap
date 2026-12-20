@@ -3756,6 +3756,9 @@ wipe_down = "Barrido hacia abajo"
 zoom = "Zoom"
 
 [editor.window.timeline_menu]
+range_snapping = "Ajuste de rango"
+snap_on = "Sí"
+snap_off = "No"
 clear_range = "Borrar entrada y salida"
 delete_range = "Eliminar rango"
 delete_selected = "Eliminar selección"

@@ -16,6 +16,14 @@ pub(super) struct RangeState {
     marquee: Option<Marquee>,
 }
 
+fn range_endpoint(targets: &snap::SnapTargets, time: f64, scale: f64) -> f64 {
+    targets.nearest(time, DRAG_SNAP_PX * scale).unwrap_or(time)
+}
+
+fn range_pointer(x: f32, position: f64, scale: f64, total: f64) -> f64 {
+    (position + f64::from(x - timeline::content_left()) * scale).clamp(0., total.max(0.))
+}
+
 type ToolFace = (
     &'static str,
     Option<&'static str>,
@@ -169,7 +177,7 @@ impl EditorWindow {
 
     pub(super) fn mark_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_selection_for_range(cx);
-        let time = self.playhead.clamp(0., self.total_duration());
+        let time = self.range_mark(window);
         self.range.mark_in = Some(time);
         if self.range.mark_out.is_some_and(|out| out <= time) {
             self.range.mark_out = None;
@@ -180,7 +188,7 @@ impl EditorWindow {
 
     pub(super) fn mark_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_selection_for_range(cx);
-        let time = self.playhead.clamp(0., self.total_duration());
+        let time = self.range_mark(window);
         self.range.mark_out = Some(time);
         if self.range.mark_in.is_some_and(|start| start >= time) {
             self.range.mark_in = None;
@@ -211,12 +219,51 @@ impl EditorWindow {
         cx.notify();
     }
 
+    pub(super) fn range_time_at(&self, x: f32, width: f32) -> f64 {
+        range_pointer(
+            x,
+            self.view.transform.position,
+            self.secs_per_pixel(width),
+            self.total_duration(),
+        )
+    }
+
+    fn range_snap_targets(&self) -> snap::SnapTargets {
+        if !self.range_snapping {
+            return snap::SnapTargets::default();
+        }
+        let total = self.total_duration();
+        let mut times = vec![0., total];
+        for track in [TrackKind::Clip, TrackKind::Zoom] {
+            if track == TrackKind::Zoom && !self.timeline.rows.iter().any(|row| row.kind == track) {
+                continue;
+            }
+            for segment in self.timeline.segments(track) {
+                times.extend(
+                    [segment.start, segment.end]
+                        .into_iter()
+                        .filter(|t| (0.0..=total).contains(t)),
+                );
+            }
+        }
+        snap::SnapTargets::new(times)
+    }
+
+    fn range_mark(&self, window: &Window) -> f64 {
+        range_endpoint(
+            &self.range_snap_targets(),
+            self.playhead.clamp(0., self.total_duration()),
+            self.secs_per_pixel(window.viewport_size().width.into()),
+        )
+    }
+
     pub(super) fn begin_range_drag(
         &mut self,
         anchor: f64,
         anchor_y: Option<f32>,
         cx: &mut Context<Self>,
     ) {
+        self.range_targets = self.range_snap_targets();
         self.scrub = Some(Scrub::Range { anchor, anchor_y });
         self.range.pending_add = None;
         self.clear_selection_for_range(cx);
@@ -232,7 +279,7 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (start, end) = (anchor.min(time), anchor.max(time));
+        let scale = self.secs_per_pixel(window.viewport_size().width.into());
         let rows = anchor_y.map(|anchor_y| self.rows_between(anchor_y.min(y), anchor_y.max(y)));
         let effects_only = rows.as_ref().is_some_and(|rows| {
             !rows.is_empty() && rows.iter().all(|row| row.kind != TrackKind::Clip)
@@ -240,7 +287,12 @@ impl EditorWindow {
         let had_group = !self.range.group.is_empty();
         if effects_only {
             self.range.clear();
-            let secs_per_pixel = self.secs_per_pixel(window.viewport_size().width.into());
+            let secs_per_pixel = scale;
+            let marquee_time = |t: f64| if t / scale <= START_SNAP_PX { 0. } else { t };
+            let (start, end) = (
+                marquee_time(anchor.min(time)),
+                marquee_time(anchor.max(time)),
+            );
             let group = rows
                 .map(|rows| Self::segments_in(&self.timeline, &rows, start, end, secs_per_pixel))
                 .unwrap_or_default();
@@ -254,7 +306,10 @@ impl EditorWindow {
         } else {
             self.range.group.clear();
             self.range.marquee = None;
-            self.range.set(anchor, time);
+            self.range.set(
+                range_endpoint(&self.range_targets, anchor, scale),
+                range_endpoint(&self.range_targets, time, scale),
+            );
         }
         if had_group || !self.range.group.is_empty() {
             self.timeline_view.update(cx, |_, cx| cx.notify());
@@ -904,6 +959,28 @@ impl EditorWindow {
 
         let mut card = card
             .child(
+                clip_menu_row(
+                    &theme,
+                    "timeline-menu-range-snapping",
+                    "icons/timeline-range.svg",
+                    tr::editor::window::timeline_menu::range_snapping(),
+                    ClipMenuTrailing::Value(if self.range_snapping {
+                        tr::editor::window::timeline_menu::snap_on()
+                    } else {
+                        tr::editor::window::timeline_menu::snap_off()
+                    }),
+                    true,
+                    false,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.range_snapping = !this.range_snapping;
+                    crate::store::update(|state| state.range_snapping = this.range_snapping);
+                    close(this);
+                    cx.notify();
+                })),
+            )
+            .child(divider())
+            .child(
                 row(
                     "timeline-menu-split",
                     "icons/scissors.svg",
@@ -1200,6 +1277,54 @@ fn range_refusal(reason: RangeCut) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_snapping_uses_output_time_and_pixel_distance() {
+        let targets = snap::SnapTargets::new(vec![0., 5., 5., 5.0625, 10.]);
+        let scale = 1. / 64.;
+        let x = timeline::content_left();
+        let at = |px| range_pointer(x + px, 4., scale, 10.);
+        assert_eq!(range_endpoint(&targets, at(56.), scale), 5.);
+        assert_eq!(range_endpoint(&targets, at(55.), scale), at(55.));
+        assert_eq!(range_endpoint(&targets, at(56.), scale / 2.), at(56.));
+        assert_eq!(range_endpoint(&targets, at(67.), scale), 5.0625);
+        assert_eq!(
+            range_endpoint(&snap::SnapTargets::default(), at(67.), scale),
+            at(67.)
+        );
+        let mut range = RangeState::default();
+        range.set(
+            range_endpoint(&targets, 9.99, scale),
+            range_endpoint(&targets, 0.01, scale),
+        );
+        assert_eq!(range.range(10.), Some((0., 10.)));
+        assert_eq!(at(-500.), 0.);
+        assert_eq!(at(500.), 10.);
+    }
+
+    #[test]
+    fn range_snapping_preference_round_trips() {
+        let mut state = crate::store::PersistedState::default();
+        let mut old = serde_json::to_value(&state).unwrap();
+        assert!(
+            old.as_object_mut()
+                .unwrap()
+                .remove("range_snapping")
+                .is_some()
+        );
+        assert!(
+            !serde_json::from_value::<crate::store::PersistedState>(old)
+                .unwrap()
+                .range_snapping
+        );
+        state.range_snapping = true;
+        let saved = serde_json::to_vec(&state).unwrap();
+        assert!(
+            serde_json::from_slice::<crate::store::PersistedState>(&saved)
+                .unwrap()
+                .range_snapping
+        );
+    }
 
     #[test]
     fn a_marquee_only_picks_the_visible_part_of_a_key_press() {

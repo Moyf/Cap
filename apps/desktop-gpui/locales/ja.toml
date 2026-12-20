@@ -3756,6 +3756,9 @@ wipe_down = "下へワイプ"
 zoom = "ズーム"
 
 [editor.window.timeline_menu]
+range_snapping = "範囲のスナップ"
+snap_on = "オン"
+snap_off = "オフ"
 clear_range = "イン点とアウト点をクリア"
 delete_range = "範囲を削除"
 delete_selected = "選択項目を削除"

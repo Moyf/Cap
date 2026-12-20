@@ -111,6 +111,8 @@ pub struct PersistedState {
     #[serde(default)]
     pub screenshot_crop_snap_to_ratio: Option<bool>,
     #[serde(default)]
+    pub range_snapping: bool,
+    #[serde(default)]
     pub editor_window: Option<EditorWindowMemory>,
     #[serde(default)]
     pub meeting_indicator: Option<MeetingIndicatorMemory>,

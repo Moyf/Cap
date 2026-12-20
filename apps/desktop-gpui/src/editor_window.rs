@@ -2239,6 +2239,8 @@ pub struct EditorWindow {
     clip_speed: Option<ClipSpeedMenu>,
     markers: markers::MarkersState,
     range: timeline_tools::RangeState,
+    range_snapping: bool,
+    range_targets: snap::SnapTargets,
     transition_popover: Option<TransitionPopover>,
     /// The timeline as it was when a transition drag began; every step of the
     /// drag is applied to a copy of it.
@@ -3073,6 +3075,8 @@ impl EditorWindow {
             clip_speed: None,
             markers: markers_state,
             range: timeline_tools::RangeState::default(),
+            range_snapping: crate::store::load().range_snapping,
+            range_targets: snap::SnapTargets::default(),
             transition_popover: None,
             transition_drag_base: None,
             timeline_scroll: gpui::ScrollHandle::new(),
@@ -6223,7 +6227,8 @@ impl EditorWindow {
             self.range.pending_add = None;
         }
         if ruler && (event.modifiers.platform || event.modifiers.control) {
-            self.begin_range_drag(time, None, cx);
+            let anchor = self.range_time_at(f32::from(event.position.x), viewport_width);
+            self.begin_range_drag(anchor, None, cx);
             self.invalidate_playhead_layer(cx);
         } else if ruler {
             // `applyScrub()` runs immediately on mousedown.
@@ -6257,7 +6262,7 @@ impl EditorWindow {
             // An empty zoom or 3D lane arms a create drag from this same
             // press, which owns it; only a press with no drag is a marquee.
             Some(Scrub::Press {
-                time,
+                time: _,
                 x: press_x,
                 y: press_y,
             }) if self.drag.is_none()
@@ -6266,8 +6271,9 @@ impl EditorWindow {
                     .max((f32::from(event.position.y) - press_y).abs())
                     >= timeline_tools::RANGE_DRAG_PX =>
             {
+                let time = self.range_time_at(press_x, viewport_width);
                 self.begin_range_drag(time, Some(press_y), cx);
-                let current = self.time_at(x, viewport_width);
+                let current = self.range_time_at(x, viewport_width);
                 self.update_range_drag(
                     (time, Some(press_y)),
                     (current, f32::from(event.position.y)),
@@ -6277,7 +6283,7 @@ impl EditorWindow {
                 return;
             }
             Some(Scrub::Range { anchor, anchor_y }) => {
-                let current = self.time_at(x, viewport_width);
+                let current = self.range_time_at(x, viewport_width);
                 self.update_range_drag(
                     (anchor, anchor_y),
                     (current, f32::from(event.position.y)),
@@ -20706,6 +20712,29 @@ mod tests {
                     editor.selection,
                     Some(Selection::single(TrackKind::Clip, 0))
                 );
+            });
+        }
+
+        #[gpui::test]
+        fn range_snapping_applies_to_both_edges_and_marks(cx: &mut gpui::TestAppContext) {
+            let (editor, cx) = split_clip(cx);
+            editor.update_in(cx, |editor, window, cx| {
+                let scale = editor.secs_per_pixel(window.viewport_size().width.into());
+                let anchor = 10. - scale;
+                let end = 4. + scale;
+                for enabled in [false, true, false] {
+                    editor.range_snapping = enabled;
+                    editor.begin_range_drag(anchor, None, cx);
+                    editor.update_range_drag((anchor, None), (end, 0.), window, cx);
+                    editor.timeline_mouse_up(cx);
+                    let expected = if enabled { (4., 10.) } else { (end, anchor) };
+                    assert_eq!(editor.timeline_range(), Some(expected));
+                    editor.playhead = end;
+                    editor.mark_in(window, cx);
+                    editor.playhead = anchor;
+                    editor.mark_out(window, cx);
+                    assert_eq!(editor.timeline_range(), Some(expected));
+                }
             });
         }
 
